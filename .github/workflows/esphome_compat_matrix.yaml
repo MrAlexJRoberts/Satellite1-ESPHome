@@ -1,18 +1,29 @@
 name: ESPHome compatibility matrix
 
-# Builds the product configuration against every ESPHome release this branch
-# claims to support, so an ESPHome API change (for example the 2026.11 multi-DAC
-# speaker API) is caught before users update ESPHome.
+# Checks and builds this branch against every ESPHome release it supports, so
+# an ESPHome API change is caught before users update ESPHome. Nothing is
+# published, released, pushed or flashed: results are workflow artifacts.
 #
-#   2026.10.2  minimum supported (esphome.min_version in satellite1.base.yaml)
-#   2026.11.2  pinned in requirements.txt
+#   2026.10.2  minimum for config/satellite1.yaml (esphome.min_version)
+#   2026.11.2  pinned in requirements.txt; minimum for config/deploy/*.yaml
 #   latest     newest stable release at run time
-#   beta       newest beta; informational (known issue: satellite1_radar
-#              creates entities at run time, which 2026.12.0b1 rejects)
+#   beta       newest beta; informational (continue-on-error)
 #
-# Every built binary gets .md5 / .sha256 files and a build-info.json that
-# records the commit, the ESPHome version actually used and the build time.
-# Nothing is published or released from this workflow.
+# Jobs
+#   checks         workflow syntax/references, yamllint, clang-format 18,
+#                  deployment YAML regression tests, deploy refs in history
+#   config         `esphome config` of the product YAML and of every
+#                  deployment YAML (dummy secret, test-fixture XMOS image)
+#   build          product firmware (config/satellite1.yaml, real assets and
+#                  the released XMOS image it references): factory + OTA
+#                  binaries, .md5/.sha256, build-info.json, uploaded
+#   build-deploy   compiles one deployment YAML (with the task-load
+#                  diagnostic) to prove it builds; embeds a test fixture
+#                  instead of an XMOS image, so its binaries are NOT uploaded
+#   windows        native Windows toolchain, informational
+#
+# Run manually: Actions > "ESPHome compatibility matrix" > Run workflow >
+# branch dev/esphome-2026.11-compat.
 
 on:
   pull_request:
@@ -24,10 +35,105 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: esphome-compat-${{ github.ref }}
+  cancel-in-progress: true
+
+# "shell: bash" runs steps with -eo pipefail, so a failure before a pipe fails the step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  build:
-    name: ESPHome ${{ matrix.esphome }}
+  checks:
+    name: Checks (workflows, lint, deployment YAML tests)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout (full history, for the deploy ref check)
+        uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tools
+        run: python -m pip install --quiet pytest pyyaml yamllint
+
+      - name: Workflow static checks
+        run: python .github/scripts/check_workflows.py --root . --require-dispatch .github/workflows/esphome_compat_matrix.yaml
+
+      - name: yamllint config/
+        run: yamllint config/
+
+      - name: clang-format 18 (repository style)
+        run: |
+          command -v clang-format-18 > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq clang-format-18 > /dev/null; }
+          bad=0
+          while IFS= read -r f; do
+            clang-format-18 --style=file --dry-run --Werror "$f" || bad=1
+          done < <(git ls-files 'esphome/*.cpp' 'esphome/*.h')
+          exit $bad
+
+      - name: Deployment YAML regression tests
+        run: python -m pytest -q tests
+
+      - name: Deployment YAML package refs are in this branch
+        run: python .github/scripts/deploy_test_configs.py --check-only
+
+  config:
+    name: Config ${{ matrix.esphome }}
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: ${{ matrix.esphome == 'beta' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        esphome: ["2026.10.2", "2026.11.2", "latest", "beta"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install ESPHome ${{ matrix.esphome }}
+        env:
+          REQUESTED: ${{ matrix.esphome }}
+        run: |
+          case "$REQUESTED" in
+            latest) python -m pip install --quiet esphome ;;
+            beta) python -m pip install --quiet --pre esphome ;;
+            *) python -m pip install --quiet "esphome==$REQUESTED" ;;
+          esac
+          esphome version
+
+      - name: Validate config/satellite1.yaml
+        run: esphome config config/satellite1.yaml > /dev/null
+
+      - name: Validate deployment YAMLs (dummy secret, test-fixture XMOS image)
+        if: matrix.esphome != '2026.10.2'
+        run: |
+          python .github/scripts/deploy_test_configs.py
+          for f in config/ci-satellite1-*.yaml; do
+            echo "::group::$f"
+            esphome config "$f" > /dev/null
+            echo "::endgroup::"
+          done
+
+  build:
+    name: Build ${{ matrix.esphome }}
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     continue-on-error: ${{ matrix.esphome == 'beta' }}
     strategy:
       fail-fast: false
@@ -39,7 +145,7 @@ jobs:
 
       - name: Build config/satellite1.yaml
         id: build
-        uses: esphome/build-action@v7.0.0
+        uses: esphome/build-action@v8.2.0
         with:
           yaml-file: config/satellite1.yaml
           version: ${{ matrix.esphome }}
@@ -51,9 +157,12 @@ jobs:
           REQUESTED: ${{ matrix.esphome }}
           USED: ${{ steps.build.outputs.version }}
         run: |
-          set -euo pipefail
           cd "$OUT"
-          for f in *.bin; do
+          ls -l
+          shopt -s nullglob
+          bins=(*.bin)
+          if [ ${#bins[@]} -eq 0 ]; then echo "::error::no .bin files in $OUT"; exit 1; fi
+          for f in "${bins[@]}"; do
             sha256sum "$f" > "$f.sha256"
             md5sum "$f" | cut -d' ' -f1 > "${f%.bin}.md5"
           done
@@ -63,25 +172,65 @@ jobs:
             --arg requested "$REQUESTED" \
             --arg esphome "$USED" \
             --arg built "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --argjson files "$(for f in *.bin; do jq -n --arg n "$f" --arg s "$(cut -d' ' -f1 "$f.sha256")" \
+            --argjson files "$(for f in "${bins[@]}"; do jq -n --arg n "$f" --arg s "$(cut -d' ' -f1 "$f.sha256")" \
                 --arg m "$(cat "${f%.bin}.md5")" --argjson b "$(stat -c%s "$f")" \
                 '{name:$n, bytes:$b, sha256:$s, md5:$m}'; done | jq -s .)" \
             '{commit:$commit, ref:$ref, esphome_requested:$requested, esphome_used:$esphome,
               built_utc:$built, files:$files}' > build-info.json
+          sha256sum -c ./*.sha256
           cat build-info.json
+          {
+            echo "### ESPHome $USED (requested $REQUESTED)"
+            echo
+            echo "| File | Bytes | SHA-256 |"
+            echo "| --- | --- | --- |"
+            jq -r '.files[] | "| \(.name) | \(.bytes) | `\(.sha256)` |"' build-info.json
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload
         uses: actions/upload-artifact@v4.6.2
         with:
           name: satellite1-esphome-${{ matrix.esphome }}
           path: ${{ steps.build.outputs.name }}
+          if-no-files-found: error
+
+  build-deploy:
+    name: Build deployment YAML (no upload)
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install ESPHome 2026.11.2
+        run: python -m pip install --quiet "esphome==2026.11.2"
+
+      - name: Compile satellite1-d8ba24 with the task-load diagnostic
+        run: |
+          python .github/scripts/deploy_test_configs.py --task-load
+          esphome compile config/ci-satellite1-d8ba24.yaml 2>&1 | tee compile.log
+          echo "Compiled. The binary embeds a TEST FIXTURE, not an XMOS image, and is not uploaded."
+          grep -E "binary size|RAM:|Flash:" compile.log >> "$GITHUB_STEP_SUMMARY" || true
 
   windows:
     # Native Windows toolchain, no Docker or WSL. Informational until it has a
-    # passing history: a failure here does not block the matrix above.
+    # passing history: a failure here does not block the jobs above.
     name: Windows native (ESPHome 2026.11.2)
+    needs: checks
     runs-on: windows-latest
     continue-on-error: true
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - name: Checkout
         uses: actions/checkout@v4.2.2
