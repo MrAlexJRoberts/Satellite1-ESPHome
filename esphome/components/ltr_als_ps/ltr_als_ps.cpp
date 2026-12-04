@@ -13,6 +13,7 @@ namespace esphome::ltr_als_ps {
 static const char *const TAG = "ltr_als_ps";
 
 static const uint8_t MAX_TRIES = 5;
+static const uint8_t MAX_SETUP_ATTEMPTS = 5;
 static const AlsGain GAINS[GAINS_COUNT] = {GAIN_1, GAIN_2, GAIN_4, GAIN_8, GAIN_48, GAIN_96};
 static const IntegrationTime INT_TIMES[TIMES_COUNT] = {
     INTEGRATION_TIME_50MS,  INTEGRATION_TIME_100MS, INTEGRATION_TIME_150MS, INTEGRATION_TIME_200MS,
@@ -148,26 +149,37 @@ void LTRAlsPsComponent::loop() {
   ErrorCode err = i2c::ERROR_OK;
 
   switch (this->state_) {
-    case State::DELAYED_SETUP:
+    case State::DELAYED_SETUP: {
+      // A transient I2C failure at power-up (shared bus, sensor still in its
+      // start-up time) used to fail the component permanently. Retry with
+      // back-off (0.1, 0.2, 0.4, 0.8 s) before giving up.
+      const char *failure = nullptr;
       err = this->write(nullptr, 0);
       if (err != i2c::ERROR_OK) {
-        ESP_LOGV(TAG, "i2c connection failed");
-        this->mark_failed();
+        failure = "no I2C acknowledge";
+      } else {
+        this->configure_reset_();
+        if (this->is_als_() && !this->configure_als_()) {
+          failure = "could not set the configured ALS gain";
+        } else if (this->is_als_() && !this->configure_integration_time_(this->integration_time_)) {
+          failure = "could not set the ALS measurement timing";
+        }
+      }
+      if (failure != nullptr) {
+        if (++this->setup_attempts_ >= MAX_SETUP_ATTEMPTS) {
+          ESP_LOGE(TAG, "Setup failed after %u attempts: %s", (unsigned) this->setup_attempts_, failure);
+          this->mark_failed();
+          return;
+        }
+        if (this->setup_attempts_ == 1)
+          ESP_LOGW(TAG, "Setup attempt failed (%s); retrying", failure);
+        this->state_ = State::NOT_INITIALIZED;
+        this->set_timeout("setup_retry", 100u << (this->setup_attempts_ - 1),
+                          [this]() { this->state_ = State::DELAYED_SETUP; });
         return;
       }
-      this->configure_reset_();
-      if (this->is_als_()) {
-        if (!this->configure_als_()) {
-          ESP_LOGE(TAG, "Failed to activate ALS with configured gain");
-          this->mark_failed();
-          return;
-        }
-        if (!this->configure_integration_time_(this->integration_time_)) {
-          ESP_LOGE(TAG, "Failed to configure ALS measurement timing");
-          this->mark_failed();
-          return;
-        }
-      }
+      if (this->setup_attempts_ != 0)
+        ESP_LOGI(TAG, "Setup succeeded after %u retries", (unsigned) this->setup_attempts_);
       if (this->is_ps_()) {
         this->configure_ps_();
       }
@@ -179,6 +191,7 @@ void LTRAlsPsComponent::loop() {
         this->start_als_wait_(true);
       }
       break;
+    }
 
     case State::IDLE:
       if (this->is_ps_()) {
