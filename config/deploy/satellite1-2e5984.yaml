@@ -1,0 +1,96 @@
+# Satellite1 2e5984: third device: bf, after d8ba24 has passed the hardware test.
+#
+# Four-microphone XMOS firmware on Satellite1-ESPHome dev/esphome-2026.11-compat.
+# Needs ESPHome 2026.11.2 or newer. Copy this file into your ESPHome config
+# directory as satellite1-2e5984.yaml, next to secrets.yaml.
+#
+# Kept from your current device:
+#   * identity: the same name and friendly name, so Home Assistant keeps the
+#     device and its entities (the suffix is written out, so the MAC suffix is
+#     not added again);
+#   * Wi-Fi: no wifi: credentials here, so the network provisioned over
+#     Improv stays in use (ESPHome stores provisioned credentials under a
+#     fixed key when the YAML defines no network). If the YAML you build this
+#     device from today has a wifi: block with ssid/password, copy that block
+#     in unchanged: switching between the two loses the stored network;
+#   * API encryption: the key comes from secrets.yaml. Rename the secret
+#     below to the name your current YAML uses for this device.
+# No credentials or keys are in this file. The firmware built from it does
+# contain the API key: do not share the binary.
+#
+# UPDATE AFTER IMPORT (values that refer to commits you have not pushed yet):
+#   * packages ... ref: 8621403725391b593683fdbe041c94446dede1fb
+#     is the Satellite1-ESPHome commit delivered as dev/esphome-2026.11-compat
+#     (parent of the commit that added this file). It is fetchable from your
+#     fork only after you push that branch; check with
+#       git ls-remote https://github.com/MrAlexJRoberts/Satellite1-ESPHome dev/esphome-2026.11-compat
+#     If you rebase or cherry-pick, put the new commit SHA here.
+#   * xmos_fw_version / xmos_fw_commit: v1.1.0-dev.12 / cf0742b is what the
+#     "Four-mic firmware" workflow names the image when it builds commit
+#     cf0742b of Satellite1-XMOS dev/four-mic-wakeword-acq. Take both values
+#     from the workflow artifact (build-manifest.json, or the
+#     <target>-<version>.esphome.yaml it contains) if they differ.
+#
+# XMOS image: copy satellite1_firmware_fixed_delay_4mic_bf-v1.1.0-dev.12-cf0742b.factory.bin
+# and .factory.md5 from the workflow artifact into a folder "xmos" next to
+# this file, and check the .sha256 first (docs/four-mic-esphome-2026.11.md).
+# Automatic XMOS flashing is OFF: after the ESP32 update, press
+# "XMOS Flash Embedded FW" (Configuration/Diagnostic in Home Assistant).
+
+substitutions:
+  node_name: satellite1-2e5984
+  friendly_name: Satellite1 2e5984
+  xmos_target: satellite1_firmware_fixed_delay_4mic_bf
+  xmos_fw_version: "v1.1.0-dev.12"
+  xmos_fw_commit: "cf0742b"
+  xmos_auto_flash_on_boot: "false"   # never replace the XMOS image unattended
+
+esphome:
+  name: ${node_name}
+  name_add_mac_suffix: false
+  friendly_name: ${friendly_name}
+  min_version: 2026.11.2
+
+packages:
+  FutureProofHomes.Satellite1:
+    url: &sat1_url https://github.com/MrAlexJRoberts/Satellite1-ESPHome
+    ref: &sat1_ref "8621403725391b593683fdbe041c94446dede1fb"
+    files:
+      - config/satellite1.base.yaml
+      # "XMOS Flash Embedded FW" button (manual XMOS flashing)
+      - config/common/dashboard_build.yaml
+      # WARN at boot; "Logger level" select for more detail at run time
+      - config/common/production_logging.yaml
+      # XMOS array diagnostics as Home Assistant diagnostic sensors (no logging)
+      - config/common/xmos_four_mic_diagnostics.yaml
+      # Development only: CPU time per task, logged at INFO every 30 s
+      # - config/common/esp32_task_load.yaml
+      - path: config/common/components.external.yaml
+        vars:
+          ext_comp_repo_url: *sat1_url
+          ext_comp_repo_ref: *sat1_ref
+
+api:
+  encryption:
+    key: !secret satellite1_2e5984_api_key
+
+# The wake-word inference task (FreeRTOS priority 3) runs below the Sendspin
+# decode (6) and HTTP/protocol (5) tasks, which decode ahead of real time at
+# the start of a stream; with the default 120 ms ring buffer that overflows
+# ("Not enough free bytes in ring buffer ... Resetting"). 1 s (ESPHome's
+# maximum) covers such a burst. To confirm on the device, enable
+# esp32_task_load above and raise the log level to INFO.
+micro_wake_word:
+  ring_buffer_duration: 1s
+
+memory_flasher:
+  - id: !extend xflash
+    # The XMOS reports v1.1.0-dev.N, which ESPHome's minimum-version gate
+    # ranks below v1.1.0-alpha.0. The image speaks control protocol 0x11 (it
+    # is built from v1.1.0-alpha.1 or later), which the satellite1 component
+    # checks at run time; MD5 and flashing safeguards still apply.
+    skip_version_check: true
+    embed_flash_image:
+      image_version: ${xmos_fw_version}
+      image_file: xmos/${xmos_target}-${xmos_fw_version}-${xmos_fw_commit}.factory.bin
+      md5_file: xmos/${xmos_target}-${xmos_fw_version}-${xmos_fw_commit}.factory.md5
