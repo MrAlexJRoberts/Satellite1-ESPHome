@@ -1,0 +1,93 @@
+# Device YAML for a Satellite1 running the experimental four-microphone XMOS
+# firmware, built with ESPHome 2026.10.2 or newer (tested offline up to 2026.11.2).
+#
+# Copy this file into your ESPHome configuration directory, rename it to your
+# device (e.g. satellite1-a1b2c3.yaml) and fill in the values marked FILL.
+#
+# Identity: keep node_name / friendly_name exactly as your current device so
+# Home Assistant keeps the same device and entities (name_add_mac_suffix is
+# off here because the suffix is already part of node_name).
+#
+# Secrets: Wi-Fi and the API encryption key come from secrets.yaml, so this
+# file holds no credentials and can be shared. The firmware you build from it
+# DOES contain them: it is specific to your device, do not share the binary.
+# (CI/release builds of config/satellite1.yaml contain neither; Wi-Fi is then
+# provisioned over Improv.) Never commit secrets.yaml.
+#
+# XMOS: the four-mic image is embedded in the ESP32 firmware with its MD5, and
+# automatic flashing on boot is OFF. Flash it yourself with the "XMOS Flash
+# Embedded FW" button after the ESP32 update succeeded (see docs/four-mic-esphome-2026.11.md
+# for flashing and rollback).
+
+substitutions:
+  node_name: satellite1-FILL            # FILL: your current device name
+  friendly_name: Satellite1             # FILL: your current friendly name
+  # FILL: the version string of the XMOS image below, exactly as the XMOS build
+  # reports it (build-manifest.json "version" / the release notes). The ESP32
+  # compares it with what the XMOS reports to decide whether a flash is needed.
+  # Four-mic CI builds report "v1.1.0-dev", which this YAML's minimum-version
+  # check ranks below v1.1.0-alpha.0, hence skip_version_check below. They are
+  # built from v1.1.0-alpha.1 and speak control protocol 0x11, which this
+  # YAML requires at run time. For v1.0.x XMOS firmware use the v0.2.1 branch.
+  xmos_fw_version: "v1.1.0-dev"
+  xmos_auto_flash_on_boot: "false"      # never replace the XMOS image unattended
+
+esphome:
+  name: ${node_name}
+  name_add_mac_suffix: false
+  friendly_name: ${friendly_name}
+
+packages:
+  FutureProofHomes.Satellite1:
+    url: &sat1_url https://github.com/MrAlexJRoberts/Satellite1-ESPHome
+    # FILL: full commit SHA of the Satellite1-ESPHome branch you build from. The
+    # anchor pins the YAML packages and the external C++ components together.
+    ref: &sat1_ref "0000000000000000000000000000000000000000"
+    files:
+      - config/satellite1.base.yaml
+      - config/common/dashboard_build.yaml     # adds the "XMOS Flash Embedded FW" button
+      - path: config/common/components.external.yaml
+        vars:
+          ext_comp_repo_url: *sat1_url
+          ext_comp_repo_ref: *sat1_ref
+      # Opt-in diagnostics (HA diagnostic sensors + runtime log level select).
+      - config/common/xmos_four_mic_diagnostics.yaml
+  # Working from a local checkout instead (no push needed), replace the block
+  # above with includes relative to this file, e.g.:
+  #   base: !include ../Satellite1-ESPHome/config/satellite1.base.yaml
+  #   dash: !include ../Satellite1-ESPHome/config/common/dashboard_build.yaml
+  #   diag: !include ../Satellite1-ESPHome/config/common/xmos_four_mic_diagnostics.yaml
+  # and add:
+  #   external_components:
+  #     - source: {type: local, path: ../Satellite1-ESPHome/esphome/components}
+  #       components: [fusb302b, i2s_audio, ltr_als_ps, memory_flasher, satellite1,
+  #                    satellite1_radar, speaker_source, tas2780]
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+api:
+  encryption:
+    key: !secret satellite1_api_key
+
+# Production logging: compiled up to DEBUG so diagnostics can be raised at run
+# time (Home Assistant "Logger level" select), but the device starts at WARN.
+logger:
+  level: DEBUG
+  initial_level: WARN
+  logs:
+    ltr_als_ps: WARN
+
+# Embedded XMOS image and its checksum. Both files come from the same XMOS build
+# (CI artifact or release). The .md5 is the bare 32-hex-digit format the
+# memory_flasher expects; check the .sha256 by hand before building.
+memory_flasher:
+  - id: !extend xflash
+    # Dev XMOS builds are versioned "-dev" (see substitutions). Syntax, MD5 and
+    # flashing safeguards still apply; only the minimum-version gate is off.
+    skip_version_check: true
+    embed_flash_image:
+      image_version: ${xmos_fw_version}
+      image_file: xmos/satellite1_firmware_fixed_delay_4mic_bf.factory.bin
+      md5_file: xmos/satellite1_firmware_fixed_delay_4mic_bf.factory.md5

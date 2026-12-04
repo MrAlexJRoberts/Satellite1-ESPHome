@@ -1,0 +1,125 @@
+# Opt-in diagnostics for the experimental four-microphone XMOS firmware
+# (Satellite1-XMOS fixed_delay_4mic / fixed_delay_4mic_bf builds).
+#
+# Enable by adding to the packages of your device YAML:
+#   packages:
+#     xmos_four_mic_diagnostics: !include common/xmos_four_mic_diagnostics.yaml
+#
+# What it adds
+#   * Home Assistant diagnostic sensors read from the array diagnostics
+#     resource (233, command 0x80, wire format array_diag_status_t v1, 130
+#     bytes) every 5 s: mic levels, raw clipping, selected beam and switches,
+#     VNR, DSP time and deadline misses, dropped mic frames.
+#   * A "Logger level" select, so the runtime log level can be raised from Home
+#     Assistant without reflashing. It can only go as high as the compiled
+#     level: build with `logger: level: DEBUG` and `initial_level: WARN` (see
+#     config/deploy/satellite1.four-mic.example.yaml).
+#
+# Logging: this package logs only on a change of state (read failing, or an
+# unsupported snapshot) at WARN, and nothing per poll. For a line per snapshot
+# use common/xmos_array_trace.yaml (development package) instead or as well.
+# Both poll resource 233; GET_STATUS clears the XMOS peak holds on every read,
+# so with both enabled each sees shorter peak windows. Nothing else interacts.
+#
+# On non-array XMOS firmware the resource does not exist: the sensors stay
+# unknown (NaN) and one WARN line is logged.
+
+select:
+  - platform: logger
+    id: logger_level_select
+    name: "Logger level"
+    entity_category: config
+
+globals:
+  - id: xmos_diag_last_state
+    type: int
+    restore_value: no
+    initial_value: "-1"   # -1 unknown, 0 ok, 1 read failed, 2 unsupported
+
+sensor:
+  - {platform: template, id: xmos_diag_mic_e, name: "XMOS Mic E RMS", unit_of_measurement: "dBFS",
+     accuracy_decimals: 1, entity_category: diagnostic, state_class: measurement, update_interval: never}
+  - {platform: template, id: xmos_diag_mic_w, name: "XMOS Mic W RMS", unit_of_measurement: "dBFS",
+     accuracy_decimals: 1, entity_category: diagnostic, state_class: measurement, update_interval: never}
+  - {platform: template, id: xmos_diag_mic_n, name: "XMOS Mic N RMS", unit_of_measurement: "dBFS",
+     accuracy_decimals: 1, entity_category: diagnostic, state_class: measurement, update_interval: never}
+  - {platform: template, id: xmos_diag_mic_s, name: "XMOS Mic S RMS", unit_of_measurement: "dBFS",
+     accuracy_decimals: 1, entity_category: diagnostic, state_class: measurement, update_interval: never}
+  - {platform: template, id: xmos_diag_raw_peak, name: "XMOS Raw Peak (max of 4 mics)", unit_of_measurement: "dBFS",
+     accuracy_decimals: 1, entity_category: diagnostic, state_class: measurement, update_interval: never}
+  - {platform: template, id: xmos_diag_raw_clips, name: "XMOS Raw Clipped Samples",
+     accuracy_decimals: 0, entity_category: diagnostic, state_class: total_increasing, update_interval: never}
+  - {platform: template, id: xmos_diag_output, name: "XMOS Output RMS (lane 0)", unit_of_measurement: "dBFS",
+     accuracy_decimals: 1, entity_category: diagnostic, state_class: measurement, update_interval: never}
+  - {platform: template, id: xmos_diag_beam, name: "XMOS Selected Beam",
+     accuracy_decimals: 0, entity_category: diagnostic, update_interval: never}
+  - {platform: template, id: xmos_diag_switches, name: "XMOS Beam Switches",
+     accuracy_decimals: 0, entity_category: diagnostic, state_class: total_increasing, update_interval: never}
+  - {platform: template, id: xmos_diag_vnr, name: "XMOS VNR (selected path)",
+     accuracy_decimals: 2, entity_category: diagnostic, state_class: measurement, update_interval: never}
+  - {platform: template, id: xmos_diag_frontend_ms, name: "XMOS Front-End DSP Average", unit_of_measurement: "ms",
+     accuracy_decimals: 3, entity_category: diagnostic, state_class: measurement, update_interval: never}
+  - {platform: template, id: xmos_diag_frontend_max_ms, name: "XMOS Front-End DSP Max", unit_of_measurement: "ms",
+     accuracy_decimals: 3, entity_category: diagnostic, state_class: measurement, update_interval: never}
+  - {platform: template, id: xmos_diag_ns_max_ms, name: "XMOS NS Stage Max", unit_of_measurement: "ms",
+     accuracy_decimals: 3, entity_category: diagnostic, state_class: measurement, update_interval: never}
+  - {platform: template, id: xmos_diag_deadline_misses, name: "XMOS DSP Deadline Misses",
+     accuracy_decimals: 0, entity_category: diagnostic, state_class: total_increasing, update_interval: never}
+  - {platform: template, id: xmos_diag_dropped_est, name: "XMOS Estimated Dropped Mic Frames",
+     accuracy_decimals: 0, entity_category: diagnostic, update_interval: never}
+
+interval:
+  - interval: 5s
+    then:
+      - lambda: |-
+          // array_diag_status_t v1, little-endian, packed (Satellite1-XMOS array_diag.h).
+          uint8_t p[130]{};
+          const bool ready = id(satellite1_id).is_xmos_connected() &&
+                             !id(xflash).in_progress() && !id(xflash).boot_flash_pending();
+          if (!ready)
+            return;  // flashing or XMOS not up: keep the last values, no log
+          const bool read_ok = id(satellite1_id).transfer(233, 0x80, p, sizeof(p));
+          const bool valid = read_ok && p[0] == 1 && (p[1] == 1 || p[1] == 2) && p[2] < 8;
+          const int state = valid ? 0 : (read_ok ? 2 : 1);
+          if (state != id(xmos_diag_last_state)) {
+            if (state == 1)
+              ESP_LOGW("xmos_diag", "Array diagnostics read failed (not a four-mic XMOS build?)");
+            else if (state == 2)
+              ESP_LOGW("xmos_diag", "Unsupported array diagnostics: version=%u mode=%u selected=%u",
+                       unsigned(p[0]), unsigned(p[1]), unsigned(p[2]));
+            else if (id(xmos_diag_last_state) > 0)
+              ESP_LOGW("xmos_diag", "Array diagnostics readable again");
+            id(xmos_diag_last_state) = state;
+          }
+          auto cdb = [&p](unsigned i) -> float {
+            const int32_t v = p[i] | (p[i + 1] << 8);
+            return (v < 0x8000 ? v : v - 0x10000) / 100.0f;
+          };
+          auto u16 = [&p](unsigned i) -> uint32_t { return uint32_t(p[i]) | (uint32_t(p[i + 1]) << 8); };
+          auto u32 = [&p](unsigned i) -> uint32_t {
+            return uint32_t(p[i]) | (uint32_t(p[i + 1]) << 8) | (uint32_t(p[i + 2]) << 16) |
+                   (uint32_t(p[i + 3]) << 24);
+          };
+          const float nan = NAN;
+          float peak = -200.0f;
+          uint32_t clips = 0;
+          for (unsigned m = 0; m < 4; m++) {
+            peak = std::max(peak, cdb(20 + 2 * m));
+            clips += u32(28 + 4 * m);
+          }
+          id(xmos_diag_mic_e).publish_state(valid ? cdb(12) : nan);
+          id(xmos_diag_mic_w).publish_state(valid ? cdb(14) : nan);
+          id(xmos_diag_mic_n).publish_state(valid ? cdb(16) : nan);
+          id(xmos_diag_mic_s).publish_state(valid ? cdb(18) : nan);
+          id(xmos_diag_raw_peak).publish_state(valid ? peak : nan);
+          id(xmos_diag_raw_clips).publish_state(valid ? float(clips) : nan);
+          id(xmos_diag_output).publish_state(valid ? cdb(62) : nan);
+          id(xmos_diag_beam).publish_state(valid && p[1] == 2 ? float(p[2]) : nan);
+          id(xmos_diag_switches).publish_state(valid ? float(u32(8)) : nan);
+          id(xmos_diag_vnr).publish_state(valid ? u16(80) / 10000.0f : nan);
+          // 100 MHz reference ticks; one 15 ms frame = 1,500,000 ticks
+          id(xmos_diag_frontend_ms).publish_state(valid ? u32(94) / 100000.0f : nan);
+          id(xmos_diag_frontend_max_ms).publish_state(valid ? u32(98) / 100000.0f : nan);
+          id(xmos_diag_ns_max_ms).publish_state(valid ? u32(102) / 100000.0f : nan);
+          id(xmos_diag_deadline_misses).publish_state(valid ? float(u32(110)) : nan);
+          id(xmos_diag_dropped_est).publish_state(valid ? float(u32(118)) : nan);
