@@ -1,0 +1,96 @@
+name: ESPHome compatibility matrix
+
+# Builds the product configuration against every ESPHome release this branch
+# claims to support, so an ESPHome API change (for example the 2026.11 multi-DAC
+# speaker API) is caught before users update ESPHome.
+#
+#   2026.10.2  minimum supported (esphome.min_version in satellite1.base.yaml)
+#   2026.11.2  pinned in requirements.txt
+#   latest     newest stable release at run time
+#   beta       newest beta; informational (known issue: satellite1_radar
+#              creates entities at run time, which 2026.12.0b1 rejects)
+#
+# Every built binary gets .md5 / .sha256 files and a build-info.json that
+# records the commit, the ESPHome version actually used and the build time.
+# Nothing is published or released from this workflow.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - "dev/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ESPHome ${{ matrix.esphome }}
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.esphome == 'beta' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        esphome: ["2026.10.2", "2026.11.2", "latest", "beta"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4.2.2
+
+      - name: Build config/satellite1.yaml
+        id: build
+        uses: esphome/build-action@v7.0.0
+        with:
+          yaml-file: config/satellite1.yaml
+          version: ${{ matrix.esphome }}
+          complete-manifest: true
+
+      - name: Checksums and build info
+        env:
+          OUT: ${{ steps.build.outputs.name }}
+          REQUESTED: ${{ matrix.esphome }}
+          USED: ${{ steps.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd "$OUT"
+          for f in *.bin; do
+            sha256sum "$f" > "$f.sha256"
+            md5sum "$f" | cut -d' ' -f1 > "${f%.bin}.md5"
+          done
+          jq -n \
+            --arg commit "$GITHUB_SHA" \
+            --arg ref "$GITHUB_REF" \
+            --arg requested "$REQUESTED" \
+            --arg esphome "$USED" \
+            --arg built "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson files "$(for f in *.bin; do jq -n --arg n "$f" --arg s "$(cut -d' ' -f1 "$f.sha256")" \
+                --arg m "$(cat "${f%.bin}.md5")" --argjson b "$(stat -c%s "$f")" \
+                '{name:$n, bytes:$b, sha256:$s, md5:$m}'; done | jq -s .)" \
+            '{commit:$commit, ref:$ref, esphome_requested:$requested, esphome_used:$esphome,
+              built_utc:$built, files:$files}' > build-info.json
+          cat build-info.json
+
+      - name: Upload
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: satellite1-esphome-${{ matrix.esphome }}
+          path: ${{ steps.build.outputs.name }}
+
+  windows:
+    # Native Windows toolchain, no Docker or WSL. Informational until it has a
+    # passing history: a failure here does not block the matrix above.
+    name: Windows native (ESPHome 2026.11.2)
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4.2.2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install ESPHome
+        run: python -m pip install "esphome==2026.11.2"
+      - name: Validate
+        run: esphome config config/satellite1.yaml
+      - name: Compile
+        run: esphome compile config/satellite1.yaml
