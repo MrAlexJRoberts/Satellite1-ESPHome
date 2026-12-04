@@ -121,7 +121,6 @@ class LD2410Handler {
   ESPPreferenceObject config_pref_;
   float gate_move_energy_values_[NUM_GATES]{};
   float gate_still_energy_values_[NUM_GATES]{};
-
 };
 
 }  // namespace satellite1_radar

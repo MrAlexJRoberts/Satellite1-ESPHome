@@ -205,8 +205,8 @@ void I2SAudioSpeaker::process_volume_state_() {
   if (change_mute && muted)
     success = this->write_each_audio_dac_([](audio_dac::AudioDac *dac) { return dac->set_mute_on(); });
   if (change_volume)
-    success = this->write_each_audio_dac_([volume](audio_dac::AudioDac *dac) { return dac->set_volume(volume); }) &&
-              success;
+    success =
+        this->write_each_audio_dac_([volume](audio_dac::AudioDac *dac) { return dac->set_volume(volume); }) && success;
   if (change_mute && !muted) {
     if (this->has_pending_volume_ || this->has_pending_mute_) {
       // A newer gain must reach the DAC before releasing a queued unmute.

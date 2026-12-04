@@ -610,8 +610,8 @@ void TAS2780::report_latched_faults_(const char *context) {
     ESP_LOGE(TAG, "%s: amplifier protection: %s (%u similar reports in the last interval)", context, names,
              (unsigned) this->suppressed_fault_reports_);
   } else {
-    ESP_LOGW(TAG, "%s: %s while the clock source was running (%u similar reports in the last interval)", context,
-             names, (unsigned) this->suppressed_fault_reports_);
+    ESP_LOGW(TAG, "%s: %s while the clock source was running (%u similar reports in the last interval)", context, names,
+             (unsigned) this->suppressed_fault_reports_);
   }
   this->suppressed_fault_reports_ = 0;
 }

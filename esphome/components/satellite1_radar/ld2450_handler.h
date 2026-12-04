@@ -204,7 +204,6 @@ class LD2450Handler {
   float target_speed_cm_s_[NUM_TARGETS]{};
   float target_distance_cm_[NUM_TARGETS]{};
   bool target_valid_[NUM_TARGETS]{};
-
 };
 
 }  // namespace satellite1_radar

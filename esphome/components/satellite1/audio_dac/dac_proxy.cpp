@@ -246,8 +246,10 @@ bool DACProxy::retry_failed_output_() {
     return false;
   ++this->output_retries_;
   if (this->output_retries_ == MAX_OUTPUT_RETRIES) {
-    ESP_LOGE(TAG, "Output still failing; last automatic retry (%u). Further attempts wait for an XMOS restart "
-             "or a settings change", (unsigned) MAX_OUTPUT_RETRIES);
+    ESP_LOGE(TAG,
+             "Output still failing; last automatic retry (%u). Further attempts wait for an XMOS restart "
+             "or a settings change",
+             (unsigned) MAX_OUTPUT_RETRIES);
   }
   this->refresh_output();
   return true;
