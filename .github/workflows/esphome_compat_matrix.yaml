@@ -1,4 +1,4 @@
-name: ESPHome compatibility matrix
+﻿name: ESPHome compatibility matrix
 
 # Checks and builds this branch against every ESPHome release it supports, so
 # an ESPHome API change is caught before users update ESPHome. Nothing is
@@ -30,6 +30,7 @@ on:
   push:
     branches:
       - "dev/**"
+      - "four-mic-test"
   workflow_dispatch:
 
 permissions:
@@ -243,3 +244,4 @@ jobs:
         run: esphome config config/satellite1.yaml
       - name: Compile
         run: esphome compile config/satellite1.yaml
+
