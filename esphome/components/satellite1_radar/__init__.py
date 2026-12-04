@@ -3,19 +3,39 @@ from pathlib import Path
 
 import esphome.codegen as cg
 import esphome.config_validation as cv
-from esphome.components import mdns, socket, uart
-from esphome.components.esp32 import include_builtin_idf_component
-from esphome.const import CONF_ESPHOME, CONF_ID, Framework
-from esphome.core.entity_helpers import (
-    register_device_class,
-    register_icon,
-    register_unit_of_measurement,
+from esphome.components import (
+    binary_sensor,
+    button,
+    mdns,
+    sensor,
+    socket,
+    switch,
+    uart,
 )
-from esphome.core import CORE, HexInt
+# Aliased: importing this package's text_sensor platform (text_sensor.py) sets
+# the package attribute "text_sensor", which would shadow the component module.
+from esphome.components import text_sensor as text_sensor_comp
+from esphome.components.esp32 import include_builtin_idf_component
+from esphome.const import (
+    CONF_DISABLED_BY_DEFAULT,
+    CONF_ESPHOME,
+    CONF_ID,
+    CONF_NAME,
+    DEVICE_CLASS_DISTANCE,
+    DEVICE_CLASS_ILLUMINANCE,
+    DEVICE_CLASS_OCCUPANCY,
+    ENTITY_CATEGORY_DIAGNOSTIC,
+    STATE_CLASS_MEASUREMENT,
+    UNIT_CENTIMETER,
+    UNIT_PERCENT,
+    Framework,
+)
+from esphome.core import HexInt
 import esphome.final_validate as fv
 
 CODEOWNERS = ["@FutureProofHomes"]
 DEPENDENCIES = ["network","uart"]
+AUTO_LOAD = ["binary_sensor", "button", "sensor", "switch", "text_sensor"]
 MULTI_CONF = False
 
 
@@ -26,18 +46,6 @@ def _consume_sockets(config):
     return config
 
 
-# Headroom for entities that may be registered dynamically at runtime.
-#
-# These values reserve StaticVector capacity in App for post-detection
-# registration of radar entities.
-RUNTIME_ENTITY_HEADROOM = {
-    "binary_sensor": 1,
-    "sensor": 6,
-    "text_sensor": 5,
-    "switch": 1,
-    "button": 3,
-}
-
 CONF_LD2410_HTML_ID = "ld2410_html_id"
 CONF_LD2450_HTML_ID = "ld2450_html_id"
 CONF_SATELLITE1_RADAR_ID = "satellite1_radar_id"
@@ -46,6 +54,150 @@ satellite1_radar_ns = cg.esphome_ns.namespace("satellite1_radar")
 Satellite1Radar = satellite1_radar_ns.class_(
     "Satellite1Radar", cg.Component, uart.UARTDevice
 )
+Satellite1RadarButton = satellite1_radar_ns.class_("Satellite1RadarButton", button.Button)
+Satellite1RadarTunerSwitch = satellite1_radar_ns.class_(
+    "Satellite1RadarTunerSwitch", switch.Switch
+)
+
+# Radar entities, declared here for both radar models because ESPHome 2026.12
+# builds its entity lists at compile time (entities cannot be added at run
+# time). The component hides the ones that do not apply to the fitted radar
+# before the API starts. Names match the entities earlier releases registered
+# at run time, so Home Assistant keeps the same entities. Each can be renamed
+# or overridden under satellite1_radar: <key>: in YAML.
+# key: (schema, default config, C++ setter)
+_DIAG = ENTITY_CATEGORY_DIAGNOSTIC
+
+
+def _distance_sensor(**kw):
+    return sensor.sensor_schema(
+        unit_of_measurement=UNIT_CENTIMETER,
+        accuracy_decimals=0,
+        device_class=DEVICE_CLASS_DISTANCE,
+        state_class=STATE_CLASS_MEASUREMENT,
+        **kw,
+    )
+
+
+def _energy_sensor():
+    return sensor.sensor_schema(
+        unit_of_measurement=UNIT_PERCENT,
+        accuracy_decimals=0,
+        state_class=STATE_CLASS_MEASUREMENT,
+        entity_category=_DIAG,
+        icon="mdi:signal",
+    )
+
+
+def _count_sensor(icon):
+    return sensor.sensor_schema(
+        accuracy_decimals=0, state_class=STATE_CLASS_MEASUREMENT, icon=icon
+    )
+
+
+RADAR_ENTITIES = {
+    # both models
+    "presence": (
+        binary_sensor.binary_sensor_schema(device_class=DEVICE_CLASS_OCCUPANCY),
+        {CONF_NAME: "Room Presence"},
+        "set_presence_binary_sensor",
+    ),
+    "firmware": (
+        text_sensor_comp.text_sensor_schema(entity_category=_DIAG, icon="mdi:chip"),
+        {CONF_NAME: "Radar Firmware"},
+        "set_firmware_text_sensor",
+    ),
+    "target": (
+        text_sensor_comp.text_sensor_schema(icon="mdi:motion-sensor"),
+        {CONF_NAME: "Radar Target"},
+        "set_target_text_sensor",
+    ),
+    "factory_reset": (
+        button.button_schema(Satellite1RadarButton, entity_category=_DIAG, icon="mdi:factory"),
+        {CONF_NAME: "Radar Factory Reset"},
+        "set_factory_reset_button",
+    ),
+    "restart": (
+        button.button_schema(Satellite1RadarButton, entity_category=_DIAG, icon="mdi:restart"),
+        {CONF_NAME: "Radar Restart"},
+        "set_restart_button",
+    ),
+    "tuner": (
+        switch.switch_schema(
+            Satellite1RadarTunerSwitch,
+            entity_category=_DIAG,
+            icon="mdi:tune-vertical",
+            default_restore_mode="ALWAYS_OFF",
+        ),
+        {CONF_NAME: "Radar Tuner WebUI"},
+        "set_tuner_switch",
+    ),
+    # LD2410
+    "moving_distance": (
+        _distance_sensor(),
+        {CONF_NAME: "Radar Moving Distance"},
+        "set_moving_distance_sensor",
+    ),
+    "still_distance": (
+        _distance_sensor(),
+        {CONF_NAME: "Radar Still Distance"},
+        "set_still_distance_sensor",
+    ),
+    "moving_energy": (
+        _energy_sensor(),
+        {CONF_NAME: "Radar Moving Energy", CONF_DISABLED_BY_DEFAULT: True},
+        "set_moving_energy_sensor",
+    ),
+    "still_energy": (
+        _energy_sensor(),
+        {CONF_NAME: "Radar Still Energy", CONF_DISABLED_BY_DEFAULT: True},
+        "set_still_energy_sensor",
+    ),
+    "detection_distance": (
+        _distance_sensor(entity_category=_DIAG),
+        {CONF_NAME: "Radar Detection Distance", CONF_DISABLED_BY_DEFAULT: True},
+        "set_detection_distance_sensor",
+    ),
+    "illuminance": (
+        sensor.sensor_schema(
+            device_class=DEVICE_CLASS_ILLUMINANCE,
+            state_class=STATE_CLASS_MEASUREMENT,
+            entity_category=_DIAG,
+        ),
+        {CONF_NAME: "Radar Illuminance", CONF_DISABLED_BY_DEFAULT: True},
+        "set_illuminance_sensor",
+    ),
+    "update_sensors": (
+        button.button_schema(
+            Satellite1RadarButton, entity_category=_DIAG, icon="mdi:database-refresh"
+        ),
+        {CONF_NAME: "Radar Update Sensors"},
+        "set_update_sensors_button",
+    ),
+    # LD2450
+    "targets_total": (
+        _count_sensor("mdi:account-multiple"),
+        {CONF_NAME: "Radar Targets Total"},
+        "set_targets_total_sensor",
+    ),
+    "targets_still": (
+        _count_sensor("mdi:account"),
+        {CONF_NAME: "Radar Targets Still"},
+        "set_targets_still_sensor",
+    ),
+    "targets_moving": (
+        _count_sensor("mdi:account-arrow-right"),
+        {CONF_NAME: "Radar Targets Moving"},
+        "set_targets_moving_sensor",
+    ),
+}
+ZONE_KEYS = ("zone_1", "zone_2", "zone_3")
+for _i, _key in enumerate(ZONE_KEYS):
+    RADAR_ENTITIES[_key] = (
+        text_sensor_comp.text_sensor_schema(icon="mdi:motion-sensor"),
+        {CONF_NAME: f"Radar Zone {_i + 1}"},
+        None,
+    )
 
 CONFIG_SCHEMA = cv.All(
     cv.Schema(
@@ -53,6 +205,10 @@ CONFIG_SCHEMA = cv.All(
             cv.GenerateID(): cv.declare_id(Satellite1Radar),
             cv.GenerateID(CONF_LD2410_HTML_ID): cv.declare_id(cg.uint8),
             cv.GenerateID(CONF_LD2450_HTML_ID): cv.declare_id(cg.uint8),
+            **{
+                cv.Optional(key, default=default): schema
+                for key, (schema, default, _) in RADAR_ENTITIES.items()
+            },
         }
     )
     .extend(cv.COMPONENT_SCHEMA)
@@ -75,42 +231,6 @@ FINAL_VALIDATE_SCHEMA = _final_validate
 async def to_code(config):
     include_builtin_idf_component("json")
     include_builtin_idf_component("esp_http_server")
-    device_class_indices = {
-        "distance": register_device_class("distance"),
-        "illuminance": register_device_class("illuminance"),
-        "occupancy": register_device_class("occupancy"),
-        "motion": register_device_class("motion"),
-    }
-    unit_indices = {
-        "centimeter": register_unit_of_measurement("cm"),
-        "percent": register_unit_of_measurement("%"),
-    }
-    icon_indices = {
-        "radar": register_icon("mdi:radar"),
-        "chip": register_icon("mdi:chip"),
-        "signal": register_icon("mdi:signal"),
-        "motion_sensor": register_icon("mdi:motion-sensor"),
-        "account_multiple": register_icon("mdi:account-multiple"),
-        "account": register_icon("mdi:account"),
-        "account_arrow_right": register_icon("mdi:account-arrow-right"),
-        "tune_vertical": register_icon("mdi:tune-vertical"),
-        "factory": register_icon("mdi:factory"),
-        "restart": register_icon("mdi:restart"),
-        "database_refresh": register_icon("mdi:database-refresh"),
-    }
-
-    if any(device_class_indices.values()):
-        cg.add_define("USE_ENTITY_DEVICE_CLASS")
-    if any(unit_indices.values()):
-        cg.add_define("USE_ENTITY_UNIT_OF_MEASUREMENT")
-    if any(icon_indices.values()):
-        cg.add_define("USE_ENTITY_ICON")
-
-    for platform_name, extra in RUNTIME_ENTITY_HEADROOM.items():
-        CORE.platform_counts[platform_name] = (
-            CORE.platform_counts.get(platform_name, 0) + extra
-        )
-
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     await uart.register_uart_device(var, config)
@@ -120,30 +240,23 @@ async def to_code(config):
     cg.add_define("USE_WEBSERVER")
     cg.add_define("USE_WEBSERVER_PORT", 80)
 
-    cg.add(
-        var.set_device_class_indices(
-            device_class_indices["distance"],
-            device_class_indices["illuminance"],
-            device_class_indices["occupancy"],
-            device_class_indices["motion"],
-        )
-    )
-    cg.add(var.set_unit_indices(unit_indices["centimeter"], unit_indices["percent"]))
-    cg.add(
-        var.set_icon_indices(
-            icon_indices["radar"],
-            icon_indices["chip"],
-            icon_indices["signal"],
-            icon_indices["motion_sensor"],
-            icon_indices["account_multiple"],
-            icon_indices["account"],
-            icon_indices["account_arrow_right"],
-            icon_indices["tune_vertical"],
-            icon_indices["factory"],
-            icon_indices["restart"],
-            icon_indices["database_refresh"],
-        )
-    )
+    for key, (_, _, setter) in RADAR_ENTITIES.items():
+        conf = config[key]
+        if key in ZONE_KEYS:
+            ent = await text_sensor_comp.new_text_sensor(conf)
+            cg.add(var.set_zone_text_sensor(ZONE_KEYS.index(key), ent))
+            continue
+        if key == "presence":
+            ent = await binary_sensor.new_binary_sensor(conf)
+        elif key in ("firmware", "target"):
+            ent = await text_sensor_comp.new_text_sensor(conf)
+        elif key in ("factory_reset", "restart", "update_sensors"):
+            ent = await button.new_button(conf)
+        elif key == "tuner":
+            ent = await switch.new_switch(conf)
+        else:
+            ent = await sensor.new_sensor(conf)
+        cg.add(getattr(var, setter)(ent))
 
     base_dir = Path(__file__).parent
     ld2410_path = base_dir / "tuner_ui" / "radar_tuner_ld2410.html"

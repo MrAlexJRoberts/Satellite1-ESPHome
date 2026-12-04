@@ -53,24 +53,32 @@ class Satellite1Radar : public Component, public uart::UARTDevice {
     ld2450_html_gz_len_ = len;
   }
 
-  void set_device_class_indices(uint8_t distance, uint8_t illuminance, uint8_t occupancy, uint8_t motion) {
-    this->device_class_meta_ = {distance, illuminance, occupancy, motion};
-  }
-
-  void set_unit_indices(uint8_t centimeter, uint8_t percent) { this->unit_meta_ = {centimeter, percent}; }
-
-  void set_icon_indices(uint8_t radar, uint8_t chip, uint8_t signal, uint8_t motion_sensor, uint8_t account_multiple,
-                        uint8_t account, uint8_t account_arrow_right, uint8_t tune_vertical, uint8_t factory,
-                        uint8_t restart, uint8_t database_refresh) {
-    this->icon_meta_ = {
-        radar,         chip,    signal,  motion_sensor,   account_multiple, account, account_arrow_right,
-        tune_vertical, factory, restart, database_refresh};
+  // Entities declared by codegen (__init__.py), see radar_entities.h.
+  void set_presence_binary_sensor(binary_sensor::BinarySensor *s) { this->entities_.presence = s; }
+  void set_firmware_text_sensor(text_sensor::TextSensor *s) { this->entities_.firmware = s; }
+  void set_target_text_sensor(text_sensor::TextSensor *s) { this->entities_.target = s; }
+  void set_factory_reset_button(button::Button *b) { this->entities_.factory_reset = b; }
+  void set_restart_button(button::Button *b) { this->entities_.restart = b; }
+  void set_tuner_switch(Satellite1RadarTunerSwitch *s) { this->entities_.tuner = s; }
+  void set_moving_distance_sensor(sensor::Sensor *s) { this->entities_.moving_distance = s; }
+  void set_still_distance_sensor(sensor::Sensor *s) { this->entities_.still_distance = s; }
+  void set_moving_energy_sensor(sensor::Sensor *s) { this->entities_.moving_energy = s; }
+  void set_still_energy_sensor(sensor::Sensor *s) { this->entities_.still_energy = s; }
+  void set_detection_distance_sensor(sensor::Sensor *s) { this->entities_.detection_distance = s; }
+  void set_illuminance_sensor(sensor::Sensor *s) { this->entities_.illuminance = s; }
+  void set_update_sensors_button(button::Button *b) { this->entities_.update_sensors = b; }
+  void set_targets_total_sensor(sensor::Sensor *s) { this->entities_.targets_total = s; }
+  void set_targets_still_sensor(sensor::Sensor *s) { this->entities_.targets_still = s; }
+  void set_targets_moving_sensor(sensor::Sensor *s) { this->entities_.targets_moving = s; }
+  void set_zone_text_sensor(uint8_t zone, text_sensor::TextSensor *s) {
+    if (zone < RADAR_NUM_ZONES)
+      this->entities_.zone[zone] = s;
   }
 
  protected:
   void process_detection_();
   void finalize_detection_(RadarType type);
-  void create_common_entities_();
+  void hide_inapplicable_entities_();
 
   RadarType detected_type_{RadarType::UNKNOWN};
   bool detection_started_{false};
@@ -81,13 +89,8 @@ class Satellite1Radar : public Component, public uart::UARTDevice {
   static const uint32_t PRE_DETECT_RECOVERY_SETTLE_MS = 20;
   uint8_t detect_ring_buf_[4]{};
   size_t detect_ring_pos_{0};
-  DeviceClassMeta device_class_meta_{};
-  UnitMeta unit_meta_{};
-  IconMeta icon_meta_{};
-
+  RadarEntities entities_{};
   text_sensor::TextSensor *radar_type_text_sensor_{nullptr};
-
-  std::unique_ptr<Satellite1RadarTunerSwitch> runtime_tuner_switch_{};
 
   // Protocol handlers (allocated only for detected radar type)
   std::unique_ptr<LD2410Handler> ld2410_{};
