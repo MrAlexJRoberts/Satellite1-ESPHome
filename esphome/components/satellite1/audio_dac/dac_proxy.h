@@ -186,6 +186,9 @@ class DACProxy : public audio_dac::AudioDac, public Component, public Satellite1
   bool invalidate_output_();
   void fail_output_();
   void set_phase_(DACOutputPhase phase) { this->phase_.store(phase, std::memory_order_release); }
+  bool retry_failed_output_();
+  uint32_t failed_at_ms_{0};
+  uint8_t output_retries_{0};
   bool receiving_current_output_() const;
   void notify_requested_output_();
   void commit_output_();

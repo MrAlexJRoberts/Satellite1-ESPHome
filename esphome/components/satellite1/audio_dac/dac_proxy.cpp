@@ -11,6 +11,11 @@ namespace satellite1 {
 static const char *const TAG = "dac_proxy";
 static constexpr uint8_t DAC_WRITE_ATTEMPTS = 3;
 static constexpr uint32_t OUTPUT_PREPARATION_TIMEOUT_MS = 2000;
+// A failed output (e.g. the amplifier shut down after a TDM clock interruption while
+// the XMOS stayed available) is retried with exponential back-off: 1, 2, 4, 8, 16 s.
+// A new XMOS session (audio availability change) or a settings change starts over.
+static constexpr uint8_t MAX_OUTPUT_RETRIES = 5;
+static constexpr uint32_t OUTPUT_RETRY_BASE_MS = 1000;
 
 static bool valid_volume(float volume) { return std::isfinite(volume) && volume >= 0.0f && volume <= 1.0f; }
 static bool valid_output(uint8_t output) { return output == SPEAKER || output == LINE_OUT; }
@@ -79,7 +84,10 @@ void DACProxy::setup() {
   }
   this->update_volume_target_();
   this->setup_was_called_ = true;
-  this->parent_->add_on_audio_availability_callback([this]() { this->refresh_output(); });
+  this->parent_->add_on_audio_availability_callback([this]() {
+    this->output_retries_ = 0;
+    this->refresh_output();
+  });
   this->refresh_output();
   this->defer([this]() {
     this->requested_output_notified_ = true;
@@ -215,9 +223,34 @@ void DACProxy::refresh_output() {
 void DACProxy::notify_supply_changed() { this->refresh_output(); }
 
 void DACProxy::fail_output_() {
+  const auto phase = this->output_phase();
   this->safe_stop_confirmed_ = this->invalidate_output_();
   this->output_dirty_ = false;
   this->set_phase_(DACOutputPhase::FAILED);
+  this->failed_at_ms_ = millis();
+  if (this->output_retries_ == 0) {
+    ESP_LOGW(TAG, "Output failed in phase %u (effective mask %u); retrying with back-off", (unsigned) phase,
+             (unsigned) this->effective_outputs());
+  } else {
+    ESP_LOGD(TAG, "Output failed again in phase %u (retry %u of %u)", (unsigned) phase,
+             (unsigned) this->output_retries_, (unsigned) MAX_OUTPUT_RETRIES);
+  }
+}
+
+bool DACProxy::retry_failed_output_() {
+  if (this->output_phase() != DACOutputPhase::FAILED || this->output_dirty_)
+    return false;
+  if (this->output_retries_ >= MAX_OUTPUT_RETRIES)
+    return false;
+  if (uint32_t(millis() - this->failed_at_ms_) < (OUTPUT_RETRY_BASE_MS << this->output_retries_))
+    return false;
+  ++this->output_retries_;
+  if (this->output_retries_ == MAX_OUTPUT_RETRIES) {
+    ESP_LOGE(TAG, "Output still failing; last automatic retry (%u). Further attempts wait for an XMOS restart "
+             "or a settings change", (unsigned) MAX_OUTPUT_RETRIES);
+  }
+  this->refresh_output();
+  return true;
 }
 
 void DACProxy::loop() {
@@ -227,6 +260,7 @@ void DACProxy::loop() {
     this->set_phase_(DACOutputPhase::WAITING_FOR_PARENT);
     return;
   }
+  this->retry_failed_output_();
   if (!this->safe_stop_confirmed_) {
     this->output_dirty_ = false;
     this->set_phase_(DACOutputPhase::FAILED);
@@ -286,8 +320,12 @@ void DACProxy::loop() {
   phase = this->output_phase();
   if (phase == DACOutputPhase::SYNCHRONIZING && this->fresh_volume_received_ && this->fresh_mute_received_) {
     if (this->reconcile_(true)) {
-      if (generation == this->transition_generation_)
+      if (generation == this->transition_generation_) {
         this->set_phase_(DACOutputPhase::READY);
+        if (this->output_retries_ != 0)
+          ESP_LOGI(TAG, "Output recovered after %u retries", (unsigned) this->output_retries_);
+        this->output_retries_ = 0;
+      }
     } else
       this->fail_output_();
   } else if (phase == DACOutputPhase::READY && (this->effective_outputs() & (1u << SPEAKER)) &&

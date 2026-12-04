@@ -58,6 +58,8 @@ class TAS2780 : public audio_dac::AudioDac, public Component, public i2c::I2CDev
 
   bool set_power_mode_(const uint8_t power_mode);
   bool activation_allowed_() const;
+  bool clock_source_available_() const;
+  void report_latched_faults_(const char *context);
   void fail_activation_();
   void schedule_activation_finish_();
   bool update_register_checked_();
@@ -76,6 +78,11 @@ class TAS2780 : public audio_dac::AudioDac, public Component, public i2c::I2CDev
   uint32_t activation_generation_{0};
   void *preparation_context_{nullptr};
   bool (*preparation_guard_)(void *){nullptr};
+  uint32_t last_mode_check_ms_{0};
+  uint32_t last_fault_report_ms_{0};
+  uint32_t fault_reports_{0};
+  uint32_t suppressed_fault_reports_{0};
+  bool bootstrap_fallback_logged_{false};
   bool last_supply_sample_valid_{false};
   SupplyVoltages last_supply_voltages_{};
   uint8_t power_mode_{2};

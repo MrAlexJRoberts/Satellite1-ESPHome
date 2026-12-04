@@ -1,6 +1,9 @@
 #include "tas2780.h"
 
+#include <algorithm>
+#include <cinttypes>
 #include <cmath>
+#include <cstdio>
 
 #include "esphome/core/defines.h"
 #include "esphome/core/helpers.h"
@@ -377,9 +380,16 @@ void TAS2780::finish_activation_() {
       return;
     }
     // Older boards without external 5 V VBAT1S cannot produce a valid mode-0 supply sample.
-    ESP_LOGW(TAG, "PWR_MODE:%d bootstrap produced no valid supply sample; trying PWR_MODE:%d", bootstrap_power_mode,
-             fallback_power_mode);
-    this->log_error_states();
+    // Expected on every activation of boards without an external 5 V VBAT1S.
+    if (!this->bootstrap_fallback_logged_) {
+      ESP_LOGI(TAG, "PWR_MODE:%d bootstrap produced no valid supply sample; using PWR_MODE:%d", bootstrap_power_mode,
+               fallback_power_mode);
+      this->bootstrap_fallback_logged_ = true;
+    } else {
+      ESP_LOGD(TAG, "PWR_MODE:%d bootstrap: no valid supply sample; using PWR_MODE:%d", bootstrap_power_mode,
+               fallback_power_mode);
+    }
+    this->report_latched_faults_("PWR_MODE:0 bootstrap");
     this->power_mode_ = fallback_power_mode;
     if (!this->init() || !this->write_mute_() ||
         !this->write_byte(TAS2780_MODE_CTRL, (TAS2780_MODE_CTRL_BOP_SRC__PVDD_UVLO & ~TAS2780_MODE_CTRL_MODE_MASK) |
@@ -426,7 +436,7 @@ void TAS2780::finish_activation_() {
 }
 
 bool TAS2780::deactivate() {
-  ESP_LOGD(TAG, "Dectivating TAS2780");
+  ESP_LOGD(TAG, "Deactivating TAS2780");
   this->cancel_timeout("finish_activation");
   ++this->activation_generation_;
   this->activation_pending_ = false;
@@ -509,96 +519,123 @@ bool TAS2780::set_power_mode_(const uint8_t power_mode) {
                                                (POWER_MODES[power_mode][1] << TAS2780_DC_BLK0_VBAT1S_MODE_SHIFT));
 }
 
-void TAS2780::log_error_states() {
-  const uint8_t latched_its = this->reg(TAS2780_INT_LTCH0).get();
-  // Temperature
-  if (latched_its & TAS2780_INT_LTCH0_IR_OT) {
-    ESP_LOGE(TAG, "Over temperature error!");
-  }
-  // Over Current
-  if (latched_its & TAS2780_INT_LTCH0_IR_OC) {
-    ESP_LOGE(TAG, "Over current error!");
-  }
+namespace {
+struct FaultName {
+  uint8_t reg;  // 0: INT_LTCH0, 1: INT_LTCH1, 2: INT_LTCH1_0, 3: INT_LTCH2
+  uint8_t mask;
+  const char *name;
+};
+enum FaultClass : uint8_t { FAULT_INFO = 0, FAULT_CLOCK = 1, FAULT_PROTECTION = 2 };
+struct FaultEntry {
+  FaultName f;
+  FaultClass cls;
+};
+// Limiter/BOP/load-diagnostic flags are normal operation; clock flags are expected
+// whenever the I2S/TDM clock master (the XMOS) stops, e.g. while it restarts or is
+// flashed; the rest are protection shutdowns.
+const FaultEntry FAULTS[] = {
+    {{0, TAS2780_INT_LTCH0_IR_OT, "over-temperature"}, FAULT_PROTECTION},
+    {{0, TAS2780_INT_LTCH0_IR_OC, "over-current"}, FAULT_PROTECTION},
+    {{0, TAS2780_INT_LTCH0_IR_TDMCE, "TDM clock error"}, FAULT_CLOCK},
+    {{0, TAS2780_INT_LTCH0_IR_LIMA, "limiter active"}, FAULT_INFO},
+    {{0, TAS2780_INT_LTCH0_IR_PBIP, "PVDD below limiter inflection"}, FAULT_INFO},
+    {{0, TAS2780_INT_LTCH0_IR_LIMMA, "limiter max attenuation"}, FAULT_INFO},
+    {{0, TAS2780_INT_LTCH0_IR_BOPIH, "BOP infinite hold"}, FAULT_INFO},
+    {{0, TAS2780_INT_LTCH0_IR_BOPM, "BOP mute"}, FAULT_INFO},
+    {{1, TAS2780_INT_LTCH1_IR_VBATLIM, "gain limiter"}, FAULT_INFO},
+    {{1, TAS2780_INT_LTCH1_IR_LDMODE, "load diagnostic fault"}, FAULT_INFO},
+    {{1, TAS2780_INT_LTCH1_IR_LDC, "load diagnostic complete"}, FAULT_INFO},
+    {{1, TAS2780_INT_LTCH1_IR_OTPCRC, "OTP CRC"}, FAULT_PROTECTION},
+    {{2, TAS2780_INT_LTCH1_0_IR_VBAT1S_UVLO, "VBAT1S under-voltage"}, FAULT_PROTECTION},
+    {{2, TAS2780_INT_LTCH1_0_IR_PLL_CLK, "PLL clock error"}, FAULT_CLOCK},
+    {{3, TAS2780_INT_LTCH2_IR_PUVLO, "PVDD UVLO"}, FAULT_PROTECTION},
+    {{3, TAS2780_INT_LTCH2_IR_LDO_OL, "VBAT1S LDO over-load"}, FAULT_PROTECTION},
+    {{3, TAS2780_INT_LTCH2_IR_LDO_OV, "VBAT1S LDO over-voltage"}, FAULT_PROTECTION},
+    {{3, TAS2780_INT_LTCH2_IR_LDO_UV, "VBAT1S LDO under-voltage"}, FAULT_PROTECTION},
+};
+constexpr uint32_t FAULT_REPORT_INTERVAL_MS = 60000;
+}  // namespace
 
-  // TDM CLOCK
-  if (latched_its & TAS2780_INT_LTCH0_IR_TDMCE) {
-    ESP_LOGE(TAG, "TDM Clock Error!");
-  }
+bool TAS2780::clock_source_available_() const { return !this->activation_guard_ || this->activation_guard_(); }
 
-  if (latched_its & TAS2780_INT_LTCH0_IR_LIMA) {
-    ESP_LOGE(TAG, " limiter active error!");
-  }
+void TAS2780::log_error_states() { this->report_latched_faults_("status check"); }
 
-  if (latched_its & TAS2780_INT_LTCH0_IR_PBIP) {
-    ESP_LOGE(TAG, "PVDD below limiter inflection point!");
+void TAS2780::report_latched_faults_(const char *context) {
+  uint8_t latched[4];
+  if (!this->write_byte(TAS2780_PAGE_SELECT, 0) || !this->read_byte(TAS2780_INT_LTCH0, &latched[0]) ||
+      !this->read_byte(TAS2780_INT_LTCH1, &latched[1]) || !this->read_byte(TAS2780_INT_LTCH1_0, &latched[2]) ||
+      !this->read_byte(TAS2780_INT_LTCH2, &latched[3])) {
+    ESP_LOGW(TAG, "%s: latched fault registers unreadable", context);
+    return;
   }
+  // Clear the latches so the next report only shows new events (IRQZ_CLR).
+  uint8_t clk_cfg;
+  if (this->read_byte(TAS2780_INT_CLK_CFG, &clk_cfg))
+    this->write_byte(TAS2780_INT_CLK_CFG, clk_cfg | (1 << 2));
 
-  if (latched_its & TAS2780_INT_LTCH0_IR_LIMMA) {
-    ESP_LOGE(TAG, "Limiter max attenuation!");
+  char names[192];
+  size_t pos = 0;
+  names[0] = '\0';
+  uint8_t worst = FAULT_INFO;
+  bool any = false;
+  for (const auto &entry : FAULTS) {
+    if (!(latched[entry.f.reg] & entry.f.mask))
+      continue;
+    any = true;
+    if (entry.cls > worst)
+      worst = entry.cls;
+    int n = snprintf(names + pos, sizeof(names) - pos, "%s%s", pos ? ", " : "", entry.f.name);
+    if (n > 0)
+      pos = std::min(sizeof(names) - 1, pos + static_cast<size_t>(n));
   }
-
-  if (latched_its & TAS2780_INT_LTCH0_IR_BOPIH) {
-    ESP_LOGE(TAG, "BOP infinite hold!");
+  if (!any) {
+    ESP_LOGD(TAG, "%s: no latched faults", context);
+    return;
   }
-
-  if (latched_its & TAS2780_INT_LTCH0_IR_BOPM) {
-    ESP_LOGE(TAG, "BOP Mute!");
+  const bool clock_up = this->clock_source_available_();
+  if (worst == FAULT_INFO || (worst == FAULT_CLOCK && !clock_up)) {
+    // Normal operation, or the clock master is restarting/being flashed.
+    ESP_LOGD(TAG, "%s: %s%s", context, names, worst == FAULT_CLOCK ? " (clock source not running)" : "");
+    return;
   }
-
-  const uint8_t latched1_its = this->reg(TAS2780_INT_LTCH1).get();
-
-  if (latched1_its & TAS2780_INT_LTCH1_IR_VBATLIM) {
-    ESP_LOGE(TAG, "Gain Limiter interrupt!");
+  const uint32_t now = millis();
+  if (this->fault_reports_ != 0 && now - this->last_fault_report_ms_ < FAULT_REPORT_INTERVAL_MS) {
+    ++this->suppressed_fault_reports_;
+    ESP_LOGD(TAG, "%s: %s", context, names);
+    return;
   }
-
-  if (latched1_its & TAS2780_INT_LTCH1_IR_LDMODE) {
-    ESP_LOGE(TAG, "Load Diagnostic mode fault status!");
+  ++this->fault_reports_;
+  this->last_fault_report_ms_ = now;
+  if (worst == FAULT_PROTECTION) {
+    ESP_LOGE(TAG, "%s: amplifier protection: %s (%u similar reports in the last interval)", context, names,
+             (unsigned) this->suppressed_fault_reports_);
+  } else {
+    ESP_LOGW(TAG, "%s: %s while the clock source was running (%u similar reports in the last interval)", context,
+             names, (unsigned) this->suppressed_fault_reports_);
   }
-
-  if (latched1_its & TAS2780_INT_LTCH1_IR_LDC) {
-    ESP_LOGE(TAG, "Load diagnostic completion!");
-  }
-
-  if (latched1_its & TAS2780_INT_LTCH1_IR_OTPCRC) {
-    ESP_LOGE(TAG, "OTP CRC error flag!");
-  }
-
-  const uint8_t latched1_0_its = this->reg(TAS2780_INT_LTCH1_0).get();
-  if (latched1_0_its & TAS2780_INT_LTCH1_0_IR_VBAT1S_UVLO) {
-    ESP_LOGE(TAG, "VBAT1S Under Voltage!");
-  }
-
-  if (latched1_0_its & TAS2780_INT_LTCH1_0_IR_PLL_CLK) {
-    ESP_LOGE(TAG, "Internal PLL Clock Error!");
-  }
-
-  const uint8_t latched2_its = this->reg(TAS2780_INT_LTCH2).get();
-  if (latched2_its & TAS2780_INT_LTCH2_IR_PUVLO) {
-    ESP_LOGE(TAG, "PVDD UVLO!");
-  }
-  if (latched2_its & TAS2780_INT_LTCH2_IR_LDO_OL) {
-    ESP_LOGE(TAG, "Internal VBAT1S LDO Over Load!");
-  }
-  if (latched2_its & TAS2780_INT_LTCH2_IR_LDO_OV) {
-    ESP_LOGE(TAG, "Internal VBAT1S LDO Over Voltage!");
-  }
-  if (latched2_its & TAS2780_INT_LTCH2_IR_LDO_UV) {
-    ESP_LOGE(TAG, "Internal VBAT1S LDO Under Voltage!");
-  }
+  this->suppressed_fault_reports_ = 0;
 }
 
 void TAS2780::loop() {
-  static uint32_t last_call = millis();
-  if (millis() - last_call > 1000) {
-    last_call = millis();
-    uint8_t curr_mode = this->reg(TAS2780_MODE_CTRL).get() & 7;
-    if (curr_mode == 2) {
-      ESP_LOGD(TAG, "Current Mode: SOFTWARE_SHUTDOWN (PWR_MODE: %d)", this->power_mode_);
-      this->log_error_states();
-      this->active_ = false;
-      this->disable_loop();
-    }
-  }
+  // Only runs while the amplifier should be active (activate()/deactivate()).
+  const uint32_t now = millis();
+  if (now - this->last_mode_check_ms_ < 1000)
+    return;
+  this->last_mode_check_ms_ = now;
+  uint8_t mode_ctrl;
+  if (!this->read_byte(TAS2780_MODE_CTRL, &mode_ctrl))
+    return;
+  if ((mode_ctrl & 7) != 2)
+    return;
+  // The amplifier shut itself down. With the TDM clock master (XMOS) stopped this is
+  // expected; the DAC proxy re-activates the output when the XMOS is available again.
+  ESP_LOGD(TAG, "Amplifier entered software shutdown (PWR_MODE: %d)", this->power_mode_);
+  this->active_ = false;
+  this->activation_pending_ = false;
+  this->disable_loop();
+  // Classify the cause a little later: when the XMOS is reset or flashed its clocks
+  // stop just before Satellite1 reports it unavailable.
+  this->set_timeout("report_faults", 500, [this]() { this->report_latched_faults_("Amplifier shutdown"); });
 }
 
 void TAS2780::dump_config() {
