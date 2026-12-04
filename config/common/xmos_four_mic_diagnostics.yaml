@@ -1,5 +1,6 @@
 # Opt-in diagnostics for the experimental four-microphone XMOS firmware
-# (Satellite1-XMOS fixed_delay_4mic / fixed_delay_4mic_bf builds).
+# (Satellite1-XMOS fixed_delay_4mic, fixed_delay_4mic_bf and
+# fixed_delay_4mic_bf_wwomni builds).
 #
 # Enable by adding to the packages of your device YAML:
 #   packages:
@@ -10,25 +11,15 @@
 #     resource (233, command 0x80, wire format array_diag_status_t v1, 130
 #     bytes) every 5 s: mic levels, raw clipping, selected beam and switches,
 #     VNR, DSP time and deadline misses, dropped mic frames.
-#   * A "Logger level" select, so the runtime log level can be raised from Home
-#     Assistant without reflashing. It can only go as high as the compiled
-#     level: build with `logger: level: DEBUG` and `initial_level: WARN` (see
-#     config/deploy/satellite1.four-mic.example.yaml).
+#   The runtime "Logger level" select lives in common/production_logging.yaml
+#   (included by the deployment YAMLs in config/deploy/).
 #
 # Logging: this package logs only on a change of state (read failing, or an
-# unsupported snapshot) at WARN, and nothing per poll. For a line per snapshot
-# use common/xmos_array_trace.yaml (development package) instead or as well.
-# Both poll resource 233; GET_STATUS clears the XMOS peak holds on every read,
-# so with both enabled each sees shorter peak windows. Nothing else interacts.
+# unsupported snapshot) at WARN, and nothing per poll. Each read
+# (GET_STATUS) clears the XMOS peak holds, so peaks cover the 5 s poll period.
 #
 # On non-array XMOS firmware the resource does not exist: the sensors stay
 # unknown (NaN) and one WARN line is logged.
-
-select:
-  - platform: logger
-    id: logger_level_select
-    name: "Logger level"
-    entity_category: config
 
 globals:
   - id: xmos_diag_last_state

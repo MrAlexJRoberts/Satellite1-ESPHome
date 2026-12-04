@@ -1,0 +1,77 @@
+# Development diagnostic (opt-in): ESP32 CPU time per FreeRTOS task.
+#
+# Purpose: establish whether micro_wake_word ring-buffer overflows ("Not enough
+# free bytes in ring buffer ...") are caused by CPU starvation. The wake-word
+# inference task ("mww") runs at FreeRTOS priority 3, below the Sendspin
+# decode task (6) and its HTTP/protocol tasks (5); at the start of a stream
+# the decoder runs ahead of real time to fill its buffer. If "mww" gets
+# little CPU while those tasks are busy, the overflow is starvation.
+#
+# Every 30 s it logs, at INFO under tag "task_load", the share of one core
+# used by the busiest tasks and by "mww", and the idle share of each core,
+# over the last 30 s. Nothing is logged at the default WARN level: raise the
+# "Logger level" select to INFO while testing.
+#
+# Enable by adding to the packages of your device YAML:
+#   esp32_task_load: !include ../common/esp32_task_load.yaml   (local), or
+#   - config/common/esp32_task_load.yaml                       (remote files list)
+# It turns on FreeRTOS run-time statistics (small scheduler overhead), which
+# changes the ESP-IDF configuration: the first build after adding or removing
+# it is a full rebuild.
+
+esp32:
+  framework:
+    sdkconfig_options:
+      CONFIG_FREERTOS_USE_TRACE_FACILITY: y
+      CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS: y
+
+interval:
+  - interval: 30s
+    then:
+      - lambda: |-
+          struct Sample { TaskHandle_t handle; uint32_t runtime; };
+          static std::vector<Sample> previous;
+          static uint32_t previous_total = 0;
+          std::vector<TaskStatus_t> tasks(uxTaskGetNumberOfTasks() + 8);
+          uint32_t total = 0;
+          const UBaseType_t count = uxTaskGetSystemState(tasks.data(), tasks.size(), &total);
+          tasks.resize(count);
+          const uint32_t elapsed = total - previous_total;
+          struct Use { const char *name; uint32_t delta; };
+          std::vector<Use> uses;
+          for (const auto &t : tasks) {
+            uint32_t before = t.ulRunTimeCounter;  // a task first seen counts from zero
+            for (const auto &p : previous) {
+              if (p.handle == t.xHandle) { before = p.runtime; break; }
+            }
+            if (previous_total != 0)
+              uses.push_back({t.pcTaskName, t.ulRunTimeCounter - before});
+          }
+          previous.clear();
+          for (const auto &t : tasks)
+            previous.push_back({t.xHandle, t.ulRunTimeCounter});
+          previous_total = total;
+          if (uses.empty() || elapsed == 0)
+            return;
+          std::sort(uses.begin(), uses.end(), [](const Use &a, const Use &b) { return a.delta > b.delta; });
+          auto pct = [elapsed](uint32_t d) { return 100.0f * float(d) / float(elapsed); };
+          float mww = 0, idle0 = -1, idle1 = -1;
+          for (const auto &u : uses) {
+            if (strcmp(u.name, "mww") == 0) mww = pct(u.delta);
+            if (strcmp(u.name, "IDLE0") == 0) idle0 = pct(u.delta);
+            if (strcmp(u.name, "IDLE1") == 0) idle1 = pct(u.delta);
+          }
+          char top[160];
+          size_t pos = 0;
+          top[0] = '\0';
+          unsigned shown = 0;
+          for (const auto &u : uses) {
+            if (shown == 6 || pos >= sizeof(top) - 1) break;
+            if (strncmp(u.name, "IDLE", 4) == 0) continue;
+            const int n = snprintf(top + pos, sizeof(top) - pos, "%s%s %.1f%%", shown ? ", " : "", u.name, pct(u.delta));
+            if (n < 0) break;
+            pos = std::min(sizeof(top) - 1, pos + size_t(n));
+            shown++;
+          }
+          ESP_LOGI("task_load", "30 s CPU (%% of one core): idle core0 %.1f%%, core1 %.1f%%; mww %.1f%%; busiest: %s",
+                   idle0, idle1, mww, top);

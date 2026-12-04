@@ -24,3 +24,8 @@ sdkconfig.esp32-s3-idf
 /Docker/firmware_server/shared-folder
 
 **/.DS_Store
+# CI-only deployment checks (.github/scripts/deploy_test_configs.py) and local
+# XMOS images placed next to device YAMLs
+/config/ci-*.yaml
+**/xmos/*.bin
+**/xmos/*.md5

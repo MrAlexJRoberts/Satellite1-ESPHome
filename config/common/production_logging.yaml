@@ -1,0 +1,17 @@
+# Production logging for Satellite1 device YAMLs.
+#
+# The firmware is compiled with every message up to DEBUG, but starts at WARN:
+# only warnings and errors (actionable audio faults, XMOS flashing results,
+# hardware failures) reach the log and Home Assistant. To investigate, raise
+# the level at run time from Home Assistant with the "Logger level" select
+# (Settings > Devices > the Satellite1 > Configuration); it returns to WARN at
+# the next reboot. No reflash is needed.
+logger:
+  level: DEBUG
+  initial_level: WARN
+
+select:
+  - platform: logger
+    id: logger_level_select
+    name: "Logger level"
+    entity_category: config
