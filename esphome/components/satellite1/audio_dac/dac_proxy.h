@@ -83,6 +83,8 @@ class DACProxy : public audio_dac::AudioDac, public Component, public Satellite1
 
   bool is_muted() override;
   float volume() override;
+  // ESPHome >= 2026.10: the speaker reports running I2S clocks; forwarded to the outputs the proxy drives.
+  void on_audio_started() override;
   bool is_setup_complete() const { return this->setup_was_called_; }
   bool has_requested_output_notification() const { return this->requested_output_notified_; }
   DacOutput selected_output() const { return this->active_dac; }

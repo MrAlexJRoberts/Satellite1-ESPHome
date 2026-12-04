@@ -560,6 +560,14 @@ bool DACProxy::set_mute_on() {
   return success;
 }
 bool DACProxy::is_muted() { return this->target_muted_; }
+
+void DACProxy::on_audio_started() {
+  // Only outputs that are routed and active receive the clocks; configuration of the others is untouched.
+  if (this->tas2780_ != nullptr && this->output_active(SPEAKER))
+    this->tas2780_->on_audio_started();
+  if (this->pcm5122_ != nullptr && this->output_active(LINE_OUT))
+    this->pcm5122_->on_audio_started();
+}
 bool DACProxy::set_volume(float volume) {
   if (!this->setup_was_called_ || !valid_volume(volume))
     return false;

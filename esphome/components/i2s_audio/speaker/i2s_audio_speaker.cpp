@@ -118,6 +118,10 @@ void I2SAudioSpeaker::loop() {
     this->state_ = speaker::STATE_RUNNING;
     this->status_clear_warning();
     this->status_clear_error();
+#ifdef USE_AUDIO_DAC
+    // The task reports STATE_RUNNING after enabling the I2S channel, so the DAC clocks are running.
+    this->notify_audio_dacs_running_();
+#endif
   }
   if (event_group_bits & SpeakerEventGroupBits::STATE_STOPPING) {
     ESP_LOGD(TAG, "Stopping Speaker");
@@ -193,13 +197,16 @@ void I2SAudioSpeaker::process_volume_state_() {
   // Clear before backend calls so reentrant setters can queue the latest controls.
   this->has_pending_volume_ = false;
   this->has_pending_mute_ = false;
-  if (this->audio_dac_ == nullptr || (!change_volume && !change_mute))
+  if (!this->has_any_audio_dac_() || (!change_volume && !change_mute))
     return;
+  // Same ordering as before, applied to every DAC fed by this speaker: mute first, then volume, and release an
+  // unmute only after every DAC accepted the gain (a failed or superseded write keeps all of them muted).
   bool success = true;
   if (change_mute && muted)
-    success = this->audio_dac_->set_mute_on();
+    success = this->write_each_audio_dac_([](audio_dac::AudioDac *dac) { return dac->set_mute_on(); });
   if (change_volume)
-    success = this->audio_dac_->set_volume(volume) && success;
+    success = this->write_each_audio_dac_([volume](audio_dac::AudioDac *dac) { return dac->set_volume(volume); }) &&
+              success;
   if (change_mute && !muted) {
     if (this->has_pending_volume_ || this->has_pending_mute_) {
       // A newer gain must reach the DAC before releasing a queued unmute.
@@ -208,7 +215,7 @@ void I2SAudioSpeaker::process_volume_state_() {
         this->has_pending_mute_ = true;
       }
     } else if (success) {
-      success = this->audio_dac_->set_mute_off();
+      success = this->write_each_audio_dac_([](audio_dac::AudioDac *dac) { return dac->set_mute_off(); });
     }
   }
   if (!success)
@@ -226,7 +233,7 @@ void I2SAudioSpeaker::set_volume(float volume) {
     return;
   this->volume_ = volume;
 #ifdef USE_AUDIO_DAC
-  if (this->audio_dac_ != nullptr) {
+  if (this->has_any_audio_dac_()) {
     this->pending_volume_ = volume;
     this->has_pending_volume_ = true;
   } else
@@ -239,7 +246,7 @@ void I2SAudioSpeaker::set_volume(float volume) {
 void I2SAudioSpeaker::set_mute_state(bool mute_state) {
   this->mute_state_ = mute_state;
 #ifdef USE_AUDIO_DAC
-  if (this->audio_dac_ != nullptr) {
+  if (this->has_any_audio_dac_()) {
     // Volume and explicit mute are independent; the DAC owns volume-derived silence.
     this->pending_mute_state_ = mute_state;
     this->has_pending_mute_ = true;

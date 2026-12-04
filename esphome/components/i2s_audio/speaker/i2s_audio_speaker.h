@@ -19,6 +19,8 @@
 #include "esphome/core/component.h"
 #include "esphome/core/gpio.h"
 #include "esphome/core/helpers.h"
+#include "esphome/core/macros.h"
+#include "esphome/core/version.h"
 
 namespace esphome {
 namespace i2s_audio {
@@ -85,6 +87,42 @@ class I2SAudioSpeaker : public I2SAudioOut, public speaker::Speaker, public Comp
   void stop_(bool wait_on_empty);
   void process_volume_state_();
   void update_software_volume_();
+
+#ifdef USE_AUDIO_DAC
+  // ESPHome 2026.11 (esphome#21260) replaced speaker::Speaker::audio_dac_ (one pointer) with audio_dacs_, the list of
+  // every DAC fed by this speaker's audio output. The upstream contract is unchanged in kind: every listed DAC gets
+  // the same volume and mute. On Satellite1 the list holds the DAC proxy, which routes to the TAS2780 / PCM5122.
+  bool has_any_audio_dac_() const {
+#if ESPHOME_VERSION_CODE >= VERSION_CODE(2026, 11, 0)
+    return !this->audio_dacs_.empty();
+#else
+    return this->audio_dac_ != nullptr;
+#endif
+  }
+
+  /// Calls write(dac) for every DAC, even after one fails, so no DAC is left on a stale setting.
+  /// @return true only if every call returned true (vacuously true without DACs).
+  template<typename F> bool write_each_audio_dac_(F &&write) {
+    bool ok = true;
+#if ESPHOME_VERSION_CODE >= VERSION_CODE(2026, 11, 0)
+    for (auto *dac : this->audio_dacs_) {
+      ok = write(dac) && ok;
+    }
+#else
+    if (this->audio_dac_ != nullptr)
+      ok = write(this->audio_dac_);
+#endif
+    return ok;
+  }
+
+  /// AudioDac::on_audio_started() for every DAC (ESPHome >= 2026.10); call from the main loop once clocks run.
+  void notify_audio_dacs_running_() {
+    this->write_each_audio_dac_([](audio_dac::AudioDac *dac) {
+      dac->on_audio_started();
+      return true;
+    });
+  }
+#endif
 
   /// @brief Sets the corresponding ERR_ESP event group bits.
   /// @param err esp_err_t error code.
