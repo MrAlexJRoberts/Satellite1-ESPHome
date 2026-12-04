@@ -45,6 +45,9 @@ class Sat1Microphone : public I2SAudioIn, public microphone::Microphone, public 
   void fix_dc_offset_(std::vector<uint8_t> &data);
 
   size_t read_(uint8_t *buf, size_t len, TickType_t ticks_to_wait);
+  /// @brief True once the RX channel has delivered nothing for STALL_RESTART_READS reads while the XMOS
+  /// reports audio available (rate limited); the task then exits so loop() restarts the channel.
+  bool stalled_();
 
   /// @brief Sets the Microphone ``audio_stream_info_`` member variable to the configured I2S settings.
   void configure_stream_settings_();
@@ -58,6 +61,8 @@ class Sat1Microphone : public I2SAudioIn, public microphone::Microphone, public 
   satellite1::Satellite1 *satellite_{nullptr};
   uint8_t software_mute_channels_{0xFF};
   int32_t dc_offset_{0};
+  uint32_t failed_reads_{0};  // mic task only
+  uint32_t last_stall_restart_ms_{0};
 };
 
 }  // namespace i2s_audio

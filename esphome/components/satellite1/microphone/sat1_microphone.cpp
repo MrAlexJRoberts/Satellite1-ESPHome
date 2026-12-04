@@ -14,6 +14,10 @@ static const size_t QUEUE_LENGTH = 10;
 static const UBaseType_t MAX_LISTENERS = 16;
 
 static const uint32_t READ_DURATION_MS = 16;
+// Consecutive empty reads (2 x READ_DURATION_MS timeout each, ~32 ms) after which a
+// stalled RX channel is restarted while the XMOS reports audio available: ~3 s.
+static const uint32_t STALL_RESTART_READS = 94;
+static const uint32_t STALL_RESTART_MIN_INTERVAL_MS = 30000;
 
 static const size_t TASK_STACK_SIZE = 4096;
 static const ssize_t TASK_PRIORITY = 17;
@@ -186,22 +190,41 @@ size_t Sat1Microphone::read_(uint8_t *buf, size_t len, TickType_t ticks_to_wait)
   size_t bytes_read = 0;
   // i2s_channel_read expects the timeout value in ms, not ticks
   esp_err_t err = i2s_channel_read(this->parent_->get_rx_handle(), buf, len, &bytes_read, pdTICKS_TO_MS(ticks_to_wait));
-  if ((err != ESP_OK) && ((err != ESP_ERR_TIMEOUT) || (ticks_to_wait != 0))) {
-    // Ignore ESP_ERR_TIMEOUT if ticks_to_wait = 0, as it will read the data on the next call
-    if (!this->status_has_warning()) {
-      // Avoid spamming the logs with the error message if its repeated
-      ESP_LOGW(TAG, "Error reading from I2S microphone: %s", esp_err_to_name(err));
+  if (err == ESP_OK && bytes_read > 0) {
+    if (this->failed_reads_ != 0) {
+      ESP_LOGI(TAG, "I2S microphone data resumed after %u empty reads", (unsigned) this->failed_reads_);
+      this->failed_reads_ = 0;
     }
-    this->status_set_warning();
-    return 0;
+    this->status_clear_warning();
+    return bytes_read;
   }
-  if ((bytes_read == 0) && (ticks_to_wait > 0)) {
-    this->status_set_warning();
-    return 0;
+  if (err == ESP_ERR_TIMEOUT && ticks_to_wait == 0)
+    return 0;  // non-blocking read: the data arrives on a later call
+  // The XMOS is the I2S clock master: no data arrives while it restarts or is
+  // flashed. Only a stall while it reports audio available is a fault.
+  if (this->failed_reads_++ == 0) {
+    if (this->satellite_->audio_available()) {
+      ESP_LOGW(TAG, "No I2S microphone data within %u ms (%s) while the XMOS reports audio available",
+               (unsigned) pdTICKS_TO_MS(ticks_to_wait), esp_err_to_name(err));
+    } else {
+      ESP_LOGD(TAG, "No I2S microphone data (%s): XMOS audio not available", esp_err_to_name(err));
+    }
   }
-  this->status_clear_warning();
+  this->status_set_warning();
+  return 0;
+}
 
-  return bytes_read;
+bool Sat1Microphone::stalled_() {
+  if (this->failed_reads_ < STALL_RESTART_READS || !this->satellite_->audio_available())
+    return false;
+  const uint32_t now = millis();
+  if (this->last_stall_restart_ms_ != 0 && now - this->last_stall_restart_ms_ < STALL_RESTART_MIN_INTERVAL_MS)
+    return false;
+  this->last_stall_restart_ms_ = now;
+  ESP_LOGW(TAG, "I2S microphone stalled for %u empty reads with the XMOS available; restarting the RX channel",
+           (unsigned) this->failed_reads_);
+  this->failed_reads_ = 0;
+  return true;
 }
 
 void Sat1Microphone::fix_dc_offset_(std::vector<uint8_t> &data) {
@@ -242,6 +265,11 @@ void Sat1Microphone::mic_task(void *params) {
       if (this_microphone->data_callbacks_.size() > 0) {
         samples.resize(bytes_to_read);
         size_t bytes_read = this_microphone->read_(samples.data(), bytes_to_read, 2 * pdMS_TO_TICKS(READ_DURATION_MS));
+        if (bytes_read == 0 && this_microphone->stalled_()) {
+          // Leave the task: loop() releases the channel and, while listeners remain,
+          // starts it again (the normal stop/start path).
+          break;
+        }
         size_t samples_read = bytes_read / sizeof(int32_t);
         int32_t *samples_32 = reinterpret_cast<int32_t *>(samples.data());
         for (size_t i = 0; i < samples_read; i += 3) {
