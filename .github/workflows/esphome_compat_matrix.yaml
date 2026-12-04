@@ -1,4 +1,4 @@
-﻿name: ESPHome compatibility matrix
+name: ESPHome compatibility matrix
 
 # Checks and builds this branch against every ESPHome release it supports, so
 # an ESPHome API change is caught before users update ESPHome. Nothing is
